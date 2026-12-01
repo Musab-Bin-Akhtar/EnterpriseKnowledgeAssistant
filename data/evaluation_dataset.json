@@ -1,0 +1,34 @@
+
+[
+  {
+    "id": "Q001",
+    "question": "What is the company's employee leave policy?",
+    "expected_sources": [
+      "HR Leave Policy.pdf",
+      "HR_Leave_Policy_2026.pdf"
+    ]
+  },
+  {
+    "id": "Q002",
+    "question": "Who approves employee annual leave?",
+    "expected_sources": [
+      "HR Leave Policy.pdf",
+      "HR_Leave_Policy_2026.pdf"
+    ]
+  },
+  {
+    "id": "Q003",
+    "question": "How are company documents reviewed and archived?",
+    "expected_sources": [
+      "Company SOP.pdf"
+    ]
+  },
+  {
+    "id": "Q004",
+    "question": "What annual and sick leave entitlements do employees have?",
+    "expected_sources": [
+      "HR Leave Policy.pdf",
+      "HR_Leave_Policy_2026.pdf"
+    ]
+  }
+]

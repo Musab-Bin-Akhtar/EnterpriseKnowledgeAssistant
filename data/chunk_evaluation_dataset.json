@@ -1,0 +1,162 @@
+
+[
+  {
+    "id": "Q001",
+    "question": "What is the company's employee leave policy?",
+    "expected_chunks": [
+      {"source": "HR Leave Policy.pdf", "chunk_id": 0},
+      {"source": "HR Leave Policy.pdf", "chunk_id": 1},
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 0},
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 1},
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 2}
+    ]
+  },
+  {
+    "id": "Q002",
+    "question": "Who approves employee annual leave?",
+    "expected_chunks": [
+      {"source": "HR Leave Policy.pdf", "chunk_id": 1},
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 0}
+    ]
+  },
+  {
+    "id": "Q003",
+    "question": "How are company documents reviewed and archived?",
+    "expected_chunks": [
+      {"source": "Company SOP.pdf", "chunk_id": 0},
+      {"source": "Company SOP.pdf", "chunk_id": 1}
+    ]
+  },
+  {
+    "id": "Q004",
+    "question": "What annual and sick leave entitlements do employees have?",
+    "expected_chunks": [
+      {"source": "HR Leave Policy.pdf", "chunk_id": 0},
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 0},
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 1}
+    ]
+  },
+  {
+    "id": "Q005",
+    "question": "How many annual leave days are provided to employees?",
+    "expected_chunks": [
+      {"source": "HR Leave Policy.pdf", "chunk_id": 0},
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 0}
+    ]
+  },
+  {
+    "id": "Q006",
+    "question": "How many sick leave days can employees take?",
+    "expected_chunks": [
+      {"source": "HR Leave Policy.pdf", "chunk_id": 0},
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 1}
+    ]
+  },
+  {
+    "id": "Q007",
+    "question": "How far in advance should employees request annual leave?",
+    "expected_chunks": [
+      {"source": "HR Leave Policy.pdf", "chunk_id": 1},
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 0}
+    ]
+  },
+  {
+    "id": "Q008",
+    "question": "What happens when an employee needs emergency or sick leave?",
+    "expected_chunks": [
+      {"source": "HR Leave Policy.pdf", "chunk_id": 1},
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 1}
+    ]
+  },
+  {
+    "id": "Q009",
+    "question": "What is the medical certificate requirement for sick leave?",
+    "expected_chunks": [
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 1}
+    ]
+  },
+  {
+    "id": "Q010",
+    "question": "How much annual leave can employees carry over?",
+    "expected_chunks": [
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 0}
+    ]
+  },
+  {
+    "id": "Q011",
+    "question": "What additional annual leave benefit is available after five years of service?",
+    "expected_chunks": [
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 0}
+    ]
+  },
+  {
+    "id": "Q012",
+    "question": "What parental leave benefits are available to caregivers?",
+    "expected_chunks": [
+      {"source": "HR Leave Policy.pdf", "chunk_id": 0},
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 2}
+    ]
+  },
+  {
+    "id": "Q013",
+    "question": "What bereavement or compassionate leave is available?",
+    "expected_chunks": [
+      {"source": "HR Leave Policy.pdf", "chunk_id": 0},
+      {"source": "HR_Leave_Policy_2026.pdf", "chunk_id": 1}
+    ]
+  },
+  {
+    "id": "Q014",
+    "question": "What is the company's document control process?",
+    "expected_chunks": [
+      {"source": "Company SOP.pdf", "chunk_id": 0},
+      {"source": "Company SOP.pdf", "chunk_id": 1}
+    ]
+  },
+  {
+    "id": "Q015",
+    "question": "Who reviews and approves company documents before publication?",
+    "expected_chunks": [
+      {"source": "Company SOP.pdf", "chunk_id": 0},
+      {"source": "Company SOP.pdf", "chunk_id": 1}
+    ]
+  },
+  {
+    "id": "Q016",
+    "question": "Where are approved company documents published and stored?",
+    "expected_chunks": [
+      {"source": "Company SOP.pdf", "chunk_id": 1}
+    ]
+  },
+  {
+    "id": "Q017",
+    "question": "How frequently are company documents audited?",
+    "expected_chunks": [
+      {"source": "Company SOP.pdf", "chunk_id": 1}
+    ]
+  },
+  {
+    "id": "Q018",
+    "question": "What topics are covered in the employee handbook?",
+    "expected_chunks": [
+      {"source": "Employee Handbook.pdf", "chunk_id": 0},
+      {"source": "Employee Handbook.pdf", "chunk_id": 1},
+      {"source": "Employee Handbook.pdf", "chunk_id": 2}
+    ]
+  },
+  {
+    "id": "Q019",
+    "question": "What does the employee handbook say about IT usage and performance reviews?",
+    "expected_chunks": [
+      {"source": "Employee Handbook.pdf", "chunk_id": 1}
+    ]
+  },
+  {
+    "id": "Q020",
+    "question": "What workplace conduct, attendance and safety topics are covered in the handbook?",
+    "expected_chunks": [
+      {"source": "Employee Handbook.pdf", "chunk_id": 0},
+      {"source": "Employee Handbook.pdf", "chunk_id": 2}
+    ]
+  }
+]

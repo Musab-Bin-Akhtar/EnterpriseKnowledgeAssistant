@@ -1,0 +1,122 @@
+
+[
+  {
+    "id": "A001",
+    "question": "How many annual leave days do employees receive?",
+    "expected_status": "needs_review",
+    "expected_facts": [
+      "20 days in HR Leave Policy.pdf",
+      "22 business days in HR_Leave_Policy_2026.pdf"
+    ],
+    "expected_sources": [
+      "HR Leave Policy.pdf",
+      "HR_Leave_Policy_2026.pdf"
+    ]
+  },
+  {
+    "id": "A002",
+    "question": "How many sick leave days are available?",
+    "expected_status": "needs_review",
+    "expected_facts": [
+      "10 days in HR Leave Policy.pdf",
+      "12 paid days in HR_Leave_Policy_2026.pdf"
+    ],
+    "expected_sources": [
+      "HR Leave Policy.pdf",
+      "HR_Leave_Policy_2026.pdf"
+    ]
+  },
+  {
+    "id": "A003",
+    "question": "How are company documents reviewed and approved?",
+    "expected_status": "answered",
+    "expected_facts": [
+      "peer review",
+      "managerial approval"
+    ],
+    "expected_sources": [
+      "Company SOP.pdf"
+    ]
+  },
+  {
+    "id": "A004",
+    "question": "Where are approved company documents stored?",
+    "expected_status": "answered",
+    "expected_facts": [
+      "PDF publishing",
+      "repository"
+    ],
+    "expected_sources": [
+      "Company SOP.pdf"
+    ]
+  },
+  {
+    "id": "A005",
+    "question": "How often are company documents audited?",
+    "expected_status": "answered",
+    "expected_facts": [
+      "annual audit"
+    ],
+    "expected_sources": [
+      "Company SOP.pdf"
+    ]
+  },
+  {
+    "id": "A006",
+    "question": "What happens when an employee takes more than three consecutive working days of sick leave?",
+    "expected_status": "answered",
+    "expected_facts": [
+      "medical certificate"
+    ],
+    "expected_sources": [
+      "HR_Leave_Policy_2026.pdf"
+    ]
+  },
+  {
+    "id": "A007",
+    "question": "What is the annual leave carryover allowance?",
+    "expected_status": "answered",
+    "expected_facts": [
+      "up to 5 days",
+      "March 31"
+    ],
+    "expected_sources": [
+      "HR_Leave_Policy_2026.pdf"
+    ]
+  },
+  {
+    "id": "A008",
+    "question": "What parental leave benefits are available?",
+    "expected_status": "needs_review",
+    "expected_facts": [
+      "12 weeks in HR Leave Policy.pdf",
+      "16 weeks for primary caregivers in HR_Leave_Policy_2026.pdf",
+      "8 weeks for secondary caregivers in HR_Leave_Policy_2026.pdf"
+    ],
+    "expected_sources": [
+      "HR Leave Policy.pdf",
+      "HR_Leave_Policy_2026.pdf"
+    ]
+  },
+  {
+    "id": "A009",
+    "question": "What is the company's travel reimbursement limit?",
+    "expected_status": "insufficient_information",
+    "expected_facts": [],
+    "expected_sources": []
+  },
+  {
+    "id": "A010",
+    "question": "What is the company's employee leave policy?",
+    "expected_status": "needs_review",
+    "expected_facts": [
+      "annual leave differences",
+      "sick leave differences",
+      "different leave request requirements"
+    ],
+    "expected_sources": [
+      "HR Leave Policy.pdf",
+      "HR_Leave_Policy_2026.pdf"
+    ]
+  }
+]
