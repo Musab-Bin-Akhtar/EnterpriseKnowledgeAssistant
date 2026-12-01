@@ -165,17 +165,31 @@ class VectorStore:
 
         return info
 
-    def get_all_points(self, limit: int = 10):
-        """Retrieve stored points for inspection."""
+    
+    def get_all_points(self, limit: int = 100):
+        """Retrieve all stored points using Qdrant pagination."""
 
-        points, next_offset = self.client.scroll(
-            collection_name=self.collection_name,
-            limit=limit,
-            with_payload=True,
-            with_vectors=False,
-        )
+        all_points = []
+        offset = None
 
-        return points
+        while True:
+            points, next_offset = self.client.scroll(
+                collection_name=self.collection_name,
+                limit=limit,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+
+            all_points.extend(points)
+
+            if next_offset is None:
+                break
+
+            offset = next_offset
+
+        return all_points
+
 
     def delete_collection(self):
         """Delete the entire collection."""

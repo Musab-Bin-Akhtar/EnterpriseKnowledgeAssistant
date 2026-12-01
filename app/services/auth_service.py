@@ -12,7 +12,7 @@ import jwt
 
 
 class AuthService:
-    """Manage users, authentication, JWT tokens and document permissions."""
+    """Manage authentication, users, document permissions and versions."""
 
     VALID_ROLES = {"admin", "employee", "viewer"}
     VALID_PRINCIPAL_TYPES = {"role", "user"}
@@ -20,11 +20,7 @@ class AuthService:
 
     def __init__(self, database_path="data/users.db"):
         self.database_path = Path(database_path)
-
-        self.database_path.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
+        self.database_path.parent.mkdir(parents=True, exist_ok=True)
 
         self.secret_key = os.getenv("JWT_SECRET_KEY", "")
 
@@ -54,18 +50,16 @@ class AuthService:
             self.database_path,
             timeout=10,
         )
-
         connection.row_factory = sqlite3.Row
-
         connection.execute("PRAGMA foreign_keys = ON")
-
         return connection
 
     def _initialize_database(self):
-        """Create authentication and document permission tables."""
+        """Initialize authentication, permissions and version tables."""
 
         with self._connect() as connection:
 
+            # Existing user table
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS users (
@@ -81,6 +75,8 @@ class AuthService:
                 """
             )
 
+            # Existing document permissions table.
+            # Its structure and existing records are preserved.
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS document_permissions (
@@ -119,14 +115,75 @@ class AuthService:
                 """
             )
 
+            # New logical document registry
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS documents (
+                    document_name TEXT PRIMARY KEY,
+                    current_version_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+
+            # New document version history
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS document_versions (
+                    version_id TEXT PRIMARY KEY,
+                    document_name TEXT NOT NULL,
+                    version_number INTEGER NOT NULL,
+                    file_path TEXT NOT NULL,
+                    file_hash TEXT NOT NULL,
+                    file_size_bytes INTEGER NOT NULL,
+                    chunks_count INTEGER NOT NULL DEFAULT 0,
+                    uploaded_by INTEGER,
+                    created_at TEXT NOT NULL,
+
+                    UNIQUE(document_name, version_number),
+
+                    FOREIGN KEY(document_name)
+                        REFERENCES documents(document_name)
+                        ON DELETE CASCADE,
+
+                    FOREIGN KEY(uploaded_by)
+                        REFERENCES users(id)
+                        ON DELETE SET NULL
+                )
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS
+                idx_document_versions_document
+                ON document_versions(document_name)
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS
+                idx_document_versions_created
+                ON document_versions(created_at)
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS
+                idx_document_versions_hash
+                ON document_versions(file_hash)
+                """
+            )
+
     # ==================================================
     # PASSWORD HASHING
     # ==================================================
 
     @staticmethod
     def _hash_password(password, salt):
-        """Hash a password using scrypt."""
-
         return hashlib.scrypt(
             password.encode("utf-8"),
             salt=salt,
@@ -141,17 +198,8 @@ class AuthService:
     # ==================================================
 
     def _create_initial_admin(self):
-        """Create the initial administrator if it does not exist."""
-
-        username = os.getenv(
-            "ADMIN_USERNAME",
-            "",
-        ).strip()
-
-        password = os.getenv(
-            "ADMIN_PASSWORD",
-            "",
-        )
+        username = os.getenv("ADMIN_USERNAME", "").strip()
+        password = os.getenv("ADMIN_PASSWORD", "")
 
         if not username or not password:
             raise RuntimeError(
@@ -170,7 +218,6 @@ class AuthService:
             )
 
         with self._connect() as connection:
-
             existing = connection.execute(
                 """
                 SELECT id
@@ -184,11 +231,7 @@ class AuthService:
                 return
 
             salt = secrets.token_bytes(16)
-
-            password_hash = self._hash_password(
-                password,
-                salt,
-            )
+            password_hash = self._hash_password(password, salt)
 
             connection.execute(
                 """
@@ -218,8 +261,6 @@ class AuthService:
 
     @staticmethod
     def _public_user(row):
-        """Return user information without password credentials."""
-
         if row is None:
             return None
 
@@ -236,12 +277,9 @@ class AuthService:
     # ==================================================
 
     def authenticate_user(self, username, password):
-        """Verify username and password."""
-
         username = username.strip()
 
         with self._connect() as connection:
-
             row = connection.execute(
                 """
                 SELECT *
@@ -254,23 +292,12 @@ class AuthService:
         if row is None or not row["is_active"]:
             return None
 
-        salt = bytes.fromhex(
-            row["password_salt"]
-        )
+        salt = bytes.fromhex(row["password_salt"])
+        expected_hash = bytes.fromhex(row["password_hash"])
 
-        expected_hash = bytes.fromhex(
-            row["password_hash"]
-        )
+        actual_hash = self._hash_password(password, salt)
 
-        actual_hash = self._hash_password(
-            password,
-            salt,
-        )
-
-        if not hmac.compare_digest(
-            actual_hash,
-            expected_hash,
-        ):
+        if not hmac.compare_digest(actual_hash, expected_hash):
             return None
 
         return self._public_user(row)
@@ -280,8 +307,6 @@ class AuthService:
     # ==================================================
 
     def create_access_token(self, user):
-        """Generate a signed JWT access token."""
-
         now = datetime.now(timezone.utc)
 
         payload = {
@@ -289,9 +314,7 @@ class AuthService:
             "username": user["username"],
             "role": user["role"],
             "iat": now,
-            "exp": now + timedelta(
-                minutes=self.expire_minutes
-            ),
+            "exp": now + timedelta(minutes=self.expire_minutes),
         }
 
         return jwt.encode(
@@ -301,8 +324,6 @@ class AuthService:
         )
 
     def decode_access_token(self, token):
-        """Validate and decode a JWT access token."""
-
         return jwt.decode(
             token,
             self.secret_key,
@@ -314,10 +335,7 @@ class AuthService:
     # ==================================================
 
     def get_user_by_id(self, user_id):
-        """Retrieve an active user by ID."""
-
         with self._connect() as connection:
-
             row = connection.execute(
                 """
                 SELECT *
@@ -333,8 +351,6 @@ class AuthService:
         return self._public_user(row)
 
     def create_user(self, username, password, role):
-        """Create an employee, viewer or administrator account."""
-
         username = username.strip()
 
         if not username or len(username) > 50:
@@ -356,15 +372,10 @@ class AuthService:
             raise ValueError("Invalid user role.")
 
         salt = secrets.token_bytes(16)
-
-        password_hash = self._hash_password(
-            password,
-            salt,
-        )
+        password_hash = self._hash_password(password, salt)
 
         try:
             with self._connect() as connection:
-
                 cursor = connection.execute(
                     """
                     INSERT INTO users (
@@ -389,17 +400,12 @@ class AuthService:
                 user_id = cursor.lastrowid
 
         except sqlite3.IntegrityError:
-            raise ValueError(
-                "This username already exists."
-            )
+            raise ValueError("This username already exists.")
 
         return self.get_user_by_id(user_id)
 
     def list_users(self):
-        """Return all registered users."""
-
         with self._connect() as connection:
-
             rows = connection.execute(
                 """
                 SELECT *
@@ -408,16 +414,10 @@ class AuthService:
                 """
             ).fetchall()
 
-        return [
-            self._public_user(row)
-            for row in rows
-        ]
+        return [self._public_user(row) for row in rows]
 
     def deactivate_user(self, user_id):
-        """Deactivate a non-administrator account."""
-
         with self._connect() as connection:
-
             cursor = connection.execute(
                 """
                 UPDATE users
@@ -436,9 +436,7 @@ class AuthService:
 
     def get_accessible_documents(self, user):
         """
-        Return documents accessible to a user.
-
-        Returns:
+        Return:
             None: Administrator can access all documents.
             []: User has no document permissions.
             list: Names of permitted documents.
@@ -448,7 +446,6 @@ class AuthService:
             return None
 
         with self._connect() as connection:
-
             rows = connection.execute(
                 """
                 SELECT DISTINCT document_name
@@ -471,13 +468,10 @@ class AuthService:
                 ),
             ).fetchall()
 
-        return [
-            row["document_name"]
-            for row in rows
-        ]
+        return [row["document_name"] for row in rows]
 
     # ==================================================
-    # GRANT DOCUMENT PERMISSIONS
+    # DOCUMENT PERMISSIONS
     # ==================================================
 
     def grant_document_access(
@@ -486,22 +480,15 @@ class AuthService:
         principal_type,
         principal_id,
     ):
-        """Grant document access to a role or individual user."""
-
         document_name = document_name.strip()
 
         if not document_name:
-            raise ValueError(
-                "Document name cannot be empty."
-            )
+            raise ValueError("Document name cannot be empty.")
 
         if principal_type not in self.VALID_PRINCIPAL_TYPES:
-            raise ValueError(
-                "Invalid permission type."
-            )
+            raise ValueError("Invalid permission type.")
 
         if principal_type == "role":
-
             if principal_id not in self.SHARED_ROLES:
                 raise ValueError(
                     "Only employee and viewer roles can receive "
@@ -511,26 +498,19 @@ class AuthService:
             principal_id = str(principal_id)
 
         elif principal_type == "user":
-
             try:
                 user_id = int(principal_id)
-
             except (TypeError, ValueError):
-                raise ValueError(
-                    "Invalid user ID."
-                )
+                raise ValueError("Invalid user ID.")
 
             user = self.get_user_by_id(user_id)
 
             if user is None:
-                raise ValueError(
-                    "Active user not found."
-                )
+                raise ValueError("Active user not found.")
 
             principal_id = str(user_id)
 
         with self._connect() as connection:
-
             connection.execute(
                 """
                 INSERT OR IGNORE INTO document_permissions (
@@ -549,22 +529,14 @@ class AuthService:
                 ),
             )
 
-    # ==================================================
-    # REVOKE DOCUMENT PERMISSIONS
-    # ==================================================
-
     def revoke_document_access(
         self,
         document_name,
         principal_type,
         principal_id,
     ):
-        """Revoke an existing document permission."""
-
         if principal_type not in self.VALID_PRINCIPAL_TYPES:
-            raise ValueError(
-                "Invalid permission type."
-            )
+            raise ValueError("Invalid permission type.")
 
         if principal_type == "role":
             if principal_id not in self.SHARED_ROLES:
@@ -577,7 +549,6 @@ class AuthService:
                 raise ValueError("Invalid user ID.")
 
         with self._connect() as connection:
-
             cursor = connection.execute(
                 """
                 DELETE FROM document_permissions
@@ -594,15 +565,8 @@ class AuthService:
 
             return cursor.rowcount > 0
 
-    # ==================================================
-    # LIST DOCUMENT PERMISSIONS
-    # ==================================================
-
     def list_document_permissions(self, document_name):
-        """List all permissions assigned to a document."""
-
         with self._connect() as connection:
-
             rows = connection.execute(
                 """
                 SELECT
@@ -617,7 +581,306 @@ class AuthService:
                 (document_name,),
             ).fetchall()
 
-        return [
-            dict(row)
-            for row in rows
-        ]
+        return [dict(row) for row in rows]
+
+    # ==================================================
+    # DOCUMENT VERSION MANAGEMENT
+    # ==================================================
+
+    def register_document_version(
+        self,
+        document_name,
+        version_id,
+        file_path,
+        file_hash,
+        file_size_bytes,
+        chunks_count,
+        uploaded_by=None,
+    ):
+        """
+        Register a new document version and make it current.
+
+        This method updates SQLite only.
+        Qdrant indexing must succeed before calling this method.
+        """
+
+        document_name = document_name.strip()
+
+        if not document_name:
+            raise ValueError("Document name cannot be empty.")
+
+        if not version_id or not str(version_id).strip():
+            raise ValueError("Version ID cannot be empty.")
+
+        if not file_path:
+            raise ValueError("Version file path cannot be empty.")
+
+        if not file_hash:
+            raise ValueError("File hash cannot be empty.")
+
+        if file_size_bytes < 0 or chunks_count < 0:
+            raise ValueError(
+                "File size and chunk count cannot be negative."
+            )
+
+        now = datetime.now(timezone.utc).isoformat()
+
+        with self._connect() as connection:
+            # Serialize concurrent version registrations.
+            connection.execute("BEGIN IMMEDIATE")
+
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO documents (
+                    document_name,
+                    current_version_id,
+                    created_at,
+                    updated_at
+                )
+                VALUES (?, NULL, ?, ?)
+                """,
+                (document_name, now, now),
+            )
+
+            existing = connection.execute(
+                """
+                SELECT COALESCE(MAX(version_number), 0) AS max_version
+                FROM document_versions
+                WHERE document_name = ?
+                """,
+                (document_name,),
+            ).fetchone()
+
+            version_number = existing["max_version"] + 1
+
+            connection.execute(
+                """
+                INSERT INTO document_versions (
+                    version_id,
+                    document_name,
+                    version_number,
+                    file_path,
+                    file_hash,
+                    file_size_bytes,
+                    chunks_count,
+                    uploaded_by,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(version_id),
+                    document_name,
+                    version_number,
+                    str(file_path),
+                    file_hash,
+                    file_size_bytes,
+                    chunks_count,
+                    uploaded_by,
+                    now,
+                ),
+            )
+
+            connection.execute(
+                """
+                UPDATE documents
+                SET current_version_id = ?,
+                    updated_at = ?
+                WHERE document_name = ?
+                """,
+                (str(version_id), now, document_name),
+            )
+
+        return self.get_document_version(version_id)
+
+    def get_document_version(self, version_id):
+        """Retrieve a specific version."""
+
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT
+                    v.*,
+                    CASE
+                        WHEN d.current_version_id = v.version_id
+                        THEN 1
+                        ELSE 0
+                    END AS is_current
+                FROM document_versions v
+                JOIN documents d
+                    ON d.document_name = v.document_name
+                WHERE v.version_id = ?
+                """,
+                (str(version_id),),
+            ).fetchone()
+
+        return dict(row) if row else None
+
+    def get_current_document_version(self, document_name):
+        """Retrieve the current version of a logical document."""
+
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT v.*
+                FROM documents d
+                JOIN document_versions v
+                    ON v.version_id = d.current_version_id
+                WHERE d.document_name = ?
+                """,
+                (document_name,),
+            ).fetchone()
+
+        return dict(row) if row else None
+
+    def list_document_versions(self, document_name):
+        """Return version history, newest version first."""
+
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    v.*,
+                    CASE
+                        WHEN d.current_version_id = v.version_id
+                        THEN 1
+                        ELSE 0
+                    END AS is_current
+                FROM document_versions v
+                JOIN documents d
+                    ON d.document_name = v.document_name
+                WHERE v.document_name = ?
+                ORDER BY v.version_number DESC
+                """,
+                (document_name,),
+            ).fetchall()
+
+        return [dict(row) for row in rows]
+
+    def list_versioned_documents(self):
+        """List registered documents and their current versions."""
+
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    d.document_name,
+                    d.created_at,
+                    d.updated_at,
+                    v.version_id,
+                    v.version_number,
+                    v.file_path,
+                    v.file_hash,
+                    v.file_size_bytes,
+                    v.chunks_count,
+                    v.uploaded_by,
+                    v.created_at AS version_created_at
+                FROM documents d
+                LEFT JOIN document_versions v
+                    ON v.version_id = d.current_version_id
+                ORDER BY d.document_name ASC
+                """
+            ).fetchall()
+
+        return [dict(row) for row in rows]
+
+    def get_current_version_ids(self, document_names=None):
+        """
+        Return current version IDs.
+
+        None means all registered documents.
+        An empty list means no accessible documents.
+        """
+
+        with self._connect() as connection:
+
+            if document_names is None:
+                rows = connection.execute(
+                    """
+                    SELECT current_version_id
+                    FROM documents
+                    WHERE current_version_id IS NOT NULL
+                    """
+                ).fetchall()
+
+            else:
+                names = list(document_names)
+
+                if not names:
+                    return []
+
+                placeholders = ",".join("?" for _ in names)
+
+                rows = connection.execute(
+                    f"""
+                    SELECT current_version_id
+                    FROM documents
+                    WHERE document_name IN ({placeholders})
+                      AND current_version_id IS NOT NULL
+                    """,
+                    names,
+                ).fetchall()
+
+        return [row["current_version_id"] for row in rows]
+
+    def restore_document_version(self, document_name, version_id):
+        """
+        Restore an existing version by changing the current pointer.
+        No version history or Qdrant points are deleted.
+        """
+
+        now = datetime.now(timezone.utc).isoformat()
+
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+
+            version = connection.execute(
+                """
+                SELECT version_id
+                FROM document_versions
+                WHERE document_name = ?
+                  AND version_id = ?
+                """,
+                (document_name, str(version_id)),
+            ).fetchone()
+
+            if version is None:
+                raise ValueError(
+                    "The requested version does not belong "
+                    "to this document."
+                )
+
+            cursor = connection.execute(
+                """
+                UPDATE documents
+                SET current_version_id = ?,
+                    updated_at = ?
+                WHERE document_name = ?
+                """,
+                (
+                    str(version_id),
+                    now,
+                    document_name,
+                ),
+            )
+
+            if cursor.rowcount == 0:
+                raise ValueError("Document not found.")
+
+        return self.get_current_document_version(document_name)
+
+    def document_has_versions(self, document_name):
+        """Check whether a document has registered versions."""
+
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT 1
+                FROM document_versions
+                WHERE document_name = ?
+                LIMIT 1
+                """,
+                (document_name,),
+            ).fetchone()
+
+        return row is not None
