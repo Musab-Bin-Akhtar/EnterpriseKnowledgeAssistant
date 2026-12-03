@@ -14,6 +14,7 @@ class VectorStore:
     - Sparse embeddings (BM25)
     - Original document text
     - Document metadata
+    - Separate vector points for each document version
     """
 
     def __init__(
@@ -25,13 +26,11 @@ class VectorStore:
         self.collection_name = collection_name
         self.dense_dimensions = dense_dimensions
 
-        # Ensure storage directory exists
         Path(storage_path).mkdir(
             parents=True,
             exist_ok=True,
         )
 
-        # Initialize Qdrant in local mode
         self.client = QdrantClient(
             path=storage_path
         )
@@ -49,14 +48,12 @@ class VectorStore:
 
         self.client.create_collection(
             collection_name=self.collection_name,
-
             vectors_config={
                 "dense": models.VectorParams(
                     size=self.dense_dimensions,
                     distance=models.Distance.COSINE,
                 )
             },
-
             sparse_vectors_config={
                 "sparse": models.SparseVectorParams()
             },
@@ -70,14 +67,16 @@ class VectorStore:
         """
         Insert document chunks and their dense/sparse embeddings.
 
-        Uses deterministic UUIDs to avoid duplicate points
-        when the same document chunks are inserted again.
+        Versioned documents receive unique point IDs using version_id.
+        This prevents new versions from overwriting older versions.
+
+        Returns:
+            list: IDs of the inserted Qdrant points.
         """
 
         dense_vectors = embeddings["dense"]
         sparse_vectors = embeddings["sparse"]
 
-        # Validate embedding counts
         if not (
             len(chunks)
             == len(dense_vectors)
@@ -87,18 +86,38 @@ class VectorStore:
                 "Mismatch between chunks and embedding counts."
             )
 
+        if not chunks:
+            raise ValueError("No document chunks were provided.")
+
         points = []
+        point_ids = []
 
         for index, chunk in enumerate(chunks):
 
-            metadata = chunk.metadata
+            metadata = dict(chunk.metadata)
 
-            # Generate a deterministic UUID
-            unique_key = (
-                f"{metadata.get('source', 'unknown')}|"
-                f"{metadata.get('page_number')}|"
-                f"{metadata.get('chunk_id', index)}"
-            )
+            source = metadata.get("source", "unknown")
+            page_number = metadata.get("page_number")
+            chunk_id = metadata.get("chunk_id", index)
+            version_id = metadata.get("version_id")
+
+            # Include version ID so different versions
+            # of the same document never overwrite each other.
+            if version_id:
+                unique_key = (
+                    f"{source}|"
+                    f"{version_id}|"
+                    f"{page_number}|"
+                    f"{chunk_id}"
+                )
+            else:
+                # Preserve the previous ID scheme for
+                # existing non-versioned callers.
+                unique_key = (
+                    f"{source}|"
+                    f"{page_number}|"
+                    f"{chunk_id}"
+                )
 
             point_id = str(
                 uuid.uuid5(
@@ -107,38 +126,32 @@ class VectorStore:
                 )
             )
 
-            # Prepare payload
             payload = {
                 "text": chunk.page_content,
                 **metadata,
             }
 
-            # Create Qdrant point
             point = models.PointStruct(
                 id=point_id,
-
                 vector={
                     "dense": dense_vectors[index],
-
                     "sparse": models.SparseVector(
                         indices=[
                             int(value)
                             for value in sparse_vectors[index].indices
                         ],
-
                         values=[
                             float(value)
                             for value in sparse_vectors[index].values
                         ],
                     ),
                 },
-
                 payload=payload,
             )
 
             points.append(point)
+            point_ids.append(point_id)
 
-        # Insert or update points
         self.client.upsert(
             collection_name=self.collection_name,
             points=points,
@@ -149,6 +162,62 @@ class VectorStore:
             f"Successfully inserted {len(points)} document chunks."
         )
 
+        return point_ids
+
+    def delete_points(self, point_ids):
+        """
+        Delete specific Qdrant points.
+
+        Useful for rolling back a failed document upload.
+        Only the supplied point IDs are deleted.
+        """
+
+        if not point_ids:
+            return
+
+        self.client.delete(
+            collection_name=self.collection_name,
+            points_selector=models.PointIdsList(
+                points=point_ids
+            ),
+            wait=True,
+        )
+
+        print(
+            f"Deleted {len(point_ids)} Qdrant points."
+        )
+
+    def delete_version(self, version_id):
+        """
+        Delete all Qdrant chunks belonging to one document version.
+
+        Older and newer versions remain untouched.
+        """
+
+        if not version_id:
+            raise ValueError("A version ID is required.")
+
+        self.client.delete(
+            collection_name=self.collection_name,
+            points_selector=models.FilterSelector(
+                filter=models.Filter(
+                    must=[
+                        models.FieldCondition(
+                            key="version_id",
+                            match=models.MatchValue(
+                                value=version_id
+                            ),
+                        )
+                    ]
+                )
+            ),
+            wait=True,
+        )
+
+        print(
+            f"Deleted Qdrant points for version: {version_id}"
+        )
+
     def collection_info(self):
         """Display collection statistics."""
 
@@ -157,7 +226,6 @@ class VectorStore:
         )
 
         print("\n========== COLLECTION INFORMATION ==========")
-
         print("Collection:", self.collection_name)
         print("Points count:", info.points_count)
         print("Indexed vectors:", info.indexed_vectors_count)
@@ -165,7 +233,6 @@ class VectorStore:
 
         return info
 
-    
     def get_all_points(self, limit: int = 100):
         """Retrieve all stored points using Qdrant pagination."""
 
@@ -189,7 +256,6 @@ class VectorStore:
             offset = next_offset
 
         return all_points
-
 
     def delete_collection(self):
         """Delete the entire collection."""

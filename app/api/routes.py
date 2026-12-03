@@ -1,4 +1,16 @@
-
+import zipfile
+import re
+from fastapi import (
+    APIRouter,
+    Request,
+    HTTPException,
+    UploadFile,
+    File,
+    Depends,
+    Query,
+)
+import hashlib
+import uuid
 from pathlib import Path
 from collections import defaultdict
 from typing import Literal
@@ -26,7 +38,114 @@ from app.core.auth import (
 router = APIRouter()
 
 DOCUMENTS_DIR = Path("data/documents")
+DOCUMENT_VERSIONS_DIR = Path("data/document_versions")
 MAX_FILE_SIZE = 20 * 1024 * 1024
+
+def validate_uploaded_document(file_path: Path, extension: str):
+    """
+    Validate the actual contents of uploaded PDF and DOCX files.
+    """
+
+    if extension == ".pdf":
+        with file_path.open("rb") as uploaded_file:
+            header = uploaded_file.read(1024)
+
+        if b"%PDF-" not in header:
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded file is not a valid PDF.",
+            )
+
+        return
+
+    if extension == ".docx":
+        try:
+            with zipfile.ZipFile(file_path, "r") as archive:
+
+                files = archive.infolist()
+                filenames = {item.filename for item in files}
+
+                if len(files) > 1000:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="DOCX archive contains too many files.",
+                    )
+
+                required_files = {
+                    "[Content_Types].xml",
+                    "word/document.xml",
+                }
+
+                if not required_files.issubset(filenames):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="The uploaded file is not a valid DOCX document.",
+                    )
+
+                total_uncompressed_size = 0
+
+                for item in files:
+                    name = item.filename
+
+                    if (
+                        name.startswith(("/", "\\"))
+                        or "\\" in name
+                        or ".." in name.split("/")
+                    ):
+                        raise HTTPException(
+                            status_code=400,
+                            detail="DOCX archive contains unsafe file paths.",
+                        )
+
+                    if item.flag_bits & 0x1:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Encrypted DOCX files are not supported.",
+                        )
+
+                    if name.lower().endswith("vbaproject.bin"):
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Macro-enabled documents are not supported.",
+                        )
+
+                    total_uncompressed_size += item.file_size
+
+                    if total_uncompressed_size > 100 * 1024 * 1024:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="DOCX archive expands beyond the allowed size.",
+                        )
+
+                    if (
+                        item.file_size > 0
+                        and item.file_size / max(item.compress_size, 1) > 200
+                    ):
+                        raise HTTPException(
+                            status_code=400,
+                            detail="DOCX archive has a suspicious compression ratio.",
+                        )
+
+                corrupted_file = archive.testzip()
+
+                if corrupted_file is not None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="DOCX archive contains corrupted data.",
+                    )
+
+        except zipfile.BadZipFile:
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded file is not a valid DOCX archive.",
+            )
+
+        return
+
+    raise HTTPException(
+        status_code=400,
+        detail="Unsupported document format.",
+    )
 
 
 # ==================================================
@@ -104,6 +223,39 @@ def indexed_document_exists(vector_store, filename: str) -> bool:
         offset = next_offset
 
 
+def record_audit_event(
+    request: Request,
+    current_user: dict,
+    action: str,
+    resource_type: str = None,
+    resource_name: str = None,
+    details: dict = None,
+):
+    """
+    Record an audit event without interrupting the main operation.
+    """
+
+    try:
+        client_ip = (
+            request.client.host
+            if request.client
+            else None
+        )
+
+        request.app.state.auth_service.log_audit_event(
+            action=action,
+            actor_user_id=current_user.get("id"),
+            actor_username=current_user.get("username"),
+            resource_type=resource_type,
+            resource_name=resource_name,
+            details=details or {},
+            ip_address=client_ip,
+        )
+
+    except Exception as error:
+        print(f"Audit logging error: {error}")
+
+
 # ==================================================
 # AUTHENTICATION
 # ==================================================
@@ -177,6 +329,18 @@ def create_user(
             role=body.role,
         )
 
+        record_audit_event(
+            request=request,
+            current_user=current_user,
+            action="USER_CREATED",
+            resource_type="user",
+            resource_name=user["username"],
+            details={
+                "created_user_id": user["id"],
+                "role": user["role"],
+            },
+        )
+
         return {
             "status": "success",
             "message": "User created successfully.",
@@ -215,9 +379,7 @@ def deactivate_user(
     request: Request,
     current_user: dict = Depends(require_roles("admin")),
 ):
-    """
-    Deactivate a non-administrator account.
-    """
+    """Deactivate a non-administrator account."""
 
     auth_service = request.app.state.auth_service
 
@@ -234,6 +396,15 @@ def deactivate_user(
             status_code=404,
             detail="User not found or cannot be deactivated.",
         )
+
+    record_audit_event(
+        request=request,
+        current_user=current_user,
+        action="USER_DEACTIVATED",
+        resource_type="user",
+        resource_name=str(user_id),
+        details={"deactivated_user_id": user_id},
+    )
 
     return {
         "status": "success",
@@ -305,6 +476,18 @@ def grant_document_permission(
             principal_id=body.principal_id,
         )
 
+        record_audit_event(
+            request=request,
+            current_user=current_user,
+            action="DOCUMENT_ACCESS_GRANTED",
+            resource_type="document_permission",
+            resource_name=filename,
+            details={
+                "principal_type": body.principal_type,
+                "principal_id": body.principal_id,
+            },
+        )
+
         return {
             "status": "success",
             "message": "Document access granted.",
@@ -330,10 +513,7 @@ def revoke_document_permission(
     request: Request,
     current_user: dict = Depends(require_roles("admin")),
 ):
-    """
-    Revoke a role or individual user's document access.
-    Administrator access only.
-    """
+    """Revoke a role or individual user's document access."""
 
     auth_service = request.app.state.auth_service
 
@@ -349,6 +529,18 @@ def revoke_document_permission(
             detail="Permission grant not found.",
         )
 
+    record_audit_event(
+        request=request,
+        current_user=current_user,
+        action="DOCUMENT_ACCESS_REVOKED",
+        resource_type="document_permission",
+        resource_name=filename,
+        details={
+            "principal_type": principal_type,
+            "principal_id": principal_id,
+        },
+    )
+
     return {
         "status": "success",
         "message": "Document access revoked.",
@@ -361,6 +553,7 @@ def revoke_document_permission(
 # ==================================================
 # ASK QUESTIONS
 # ==================================================
+
 
 @router.post("/ask")
 def ask_question(
@@ -392,31 +585,40 @@ def ask_question(
         print(f"Original question: {body.question}")
         print(f"Rewritten question: {rewritten_question}")
 
-        # Get the documents accessible to this user.
+        # Get documents accessible to this user.
         allowed_documents = auth_service.get_accessible_documents(
             current_user
         )
 
-        # None means administrator access to all documents.
-        # An empty list means no document access.
+        # An empty list means the user has no document access.
         if allowed_documents == []:
             retrieved_chunks = []
 
             print("No accessible documents assigned to this user.")
 
         else:
-            metadata_filter = (
-                {"source": allowed_documents}
-                if allowed_documents is not None
-                else None
+            # Retrieve only the current versions of accessible documents.
+            # None means administrator access to all registered documents.
+            current_version_ids = auth_service.get_current_version_ids(
+                allowed_documents
             )
 
-            retrieved_chunks = retrieval_service.hybrid_search(
-                query=rewritten_question,
-                top_k=20,
-                candidate_limit=20,
-                metadata_filter=metadata_filter,
-            )
+            if not current_version_ids:
+                retrieved_chunks = []
+
+                print("No current document versions are available.")
+
+            else:
+                metadata_filter = {
+                    "version_id": current_version_ids
+                }
+
+                retrieved_chunks = retrieval_service.hybrid_search(
+                    query=rewritten_question,
+                    top_k=20,
+                    candidate_limit=20,
+                    metadata_filter=metadata_filter,
+                )
 
         print(
             f"Retrieved accessible candidates: "
@@ -439,6 +641,18 @@ def ask_question(
         result = answer_generator.generate_answer(
             question=body.question,
             retrieved_chunks=reranked_chunks,
+        )
+
+        # Record the question in the audit log.
+        record_audit_event(
+            request=request,
+            current_user=current_user,
+            action="QUESTION_ASKED",
+            resource_type="knowledge_query",
+            details={
+                "status": result["status"],
+                "retrieved_count": result["retrieved_count"],
+            },
         )
 
         return {
@@ -464,19 +678,73 @@ def ask_question(
 # DOCUMENT UPLOAD
 # ==================================================
 
-@router.post("/documents/upload")
+
+@router.post("/documents/upload", status_code=201)
+
 def upload_document(
     request: Request,
     file: UploadFile = File(...),
     current_user: dict = Depends(require_roles("admin")),
 ):
     """
-    Upload, process, embed and index a PDF or DOCX document.
-    Administrator access only.
+    Upload and index a new document version.
+
+    Existing versions are preserved.
+    A new version becomes current only after successful indexing
+    and database registration.
     """
 
     saved_path = None
     file_created = False
+    indexing_started = False
+    db_registered = False
+
+    version_id = str(uuid.uuid4())
+    version_number = None
+    previous_version_id = None
+
+    auth_service = request.app.state.auth_service
+    vector_store = request.app.state.vector_store
+
+    def rollback_upload():
+        """Remove resources created by this upload."""
+
+        # Restore the previous database version first.
+        if db_registered:
+            try:
+                auth_service.delete_document_version(
+                    version_id=version_id,
+                    previous_version_id=previous_version_id,
+                )
+            except Exception as rollback_error:
+                print(
+                    "Database rollback error:",
+                    rollback_error,
+                )
+
+        # Remove newly indexed Qdrant points.
+        if indexing_started:
+            try:
+                vector_store.delete_version(version_id)
+            except Exception as rollback_error:
+                print(
+                    "Qdrant rollback error:",
+                    rollback_error,
+                )
+
+        # Remove the uploaded file.
+        if (
+            file_created
+            and saved_path is not None
+            and saved_path.exists()
+        ):
+            try:
+                saved_path.unlink()
+            except OSError as rollback_error:
+                print(
+                    "File rollback error:",
+                    rollback_error,
+                )
 
     try:
         if not file.filename:
@@ -485,8 +753,36 @@ def upload_document(
                 detail="A filename is required.",
             )
 
-        # Remove any supplied directory components.
-        filename = Path(file.filename).name
+        raw_filename = file.filename.strip()
+        filename = Path(raw_filename).name
+
+        if (
+            not filename
+            or filename != raw_filename
+            or filename in {".", ".."}
+            or len(filename) > 180
+            or any(ord(char) < 32 for char in filename)
+            or "/" in filename
+            or "\\" in filename
+            or ":" in filename
+            or filename.endswith((" ", "."))
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid filename.",
+            )
+
+        reserved_names = {
+            "CON", "PRN", "AUX", "NUL",
+            *(f"COM{i}" for i in range(1, 10)),
+            *(f"LPT{i}" for i in range(1, 10)),
+        }
+
+        if Path(filename).stem.upper() in reserved_names:
+            raise HTTPException(
+                status_code=400,
+                detail="This filename is reserved and cannot be used.",
+            )
 
         if not filename or filename in {".", ".."}:
             raise HTTPException(
@@ -502,25 +798,50 @@ def upload_document(
                 detail="Only PDF and DOCX files are supported.",
             )
 
-        DOCUMENTS_DIR.mkdir(
+        # Remember the current version before uploading.
+        previous_version = (
+            auth_service.get_current_document_version(filename)
+        )
+
+        if previous_version:
+            previous_version_id = previous_version["version_id"]
+
+        # Determine the next version number.
+        existing_versions = auth_service.list_document_versions(
+            filename
+        )
+
+        version_number = max(
+            (
+                item["version_number"]
+                for item in existing_versions
+            ),
+            default=0,
+        ) + 1
+
+        # Store each version in a separate directory.
+        version_directory = (
+            DOCUMENT_VERSIONS_DIR
+            / filename
+            / f"v{version_number}"
+        )
+
+        version_directory.mkdir(
             parents=True,
             exist_ok=True,
         )
 
-        saved_path = DOCUMENTS_DIR / filename
+        saved_path = version_directory / filename
 
         if saved_path.exists():
             raise HTTPException(
                 status_code=409,
-                detail=(
-                    "A file with this name already exists. "
-                    "Rename the document before uploading."
-                ),
+                detail="This version file already exists.",
             )
 
+        # Save the uploaded file without overwriting anything.
         total_size = 0
 
-        # Exclusive creation prevents overwriting existing files.
         with saved_path.open("xb") as destination:
             file_created = True
 
@@ -546,6 +867,24 @@ def upload_document(
                 detail="The uploaded file is empty.",
             )
 
+        # Validate actual file contents before processing.
+        validate_uploaded_document(
+            file_path=saved_path,
+            extension=extension,
+        )
+
+        # Calculate SHA-256 hash.
+        sha256 = hashlib.sha256()
+
+        with saved_path.open("rb") as source_file:
+            for block in iter(
+                lambda: source_file.read(1024 * 1024),
+                b"",
+            ):
+                sha256.update(block)
+
+        file_hash = sha256.hexdigest()
+
         # Extract, clean and split document content.
         chunks = ingest_file(str(saved_path))
 
@@ -554,6 +893,13 @@ def upload_document(
                 status_code=422,
                 detail="No readable text was found in the document.",
             )
+
+        # Attach version metadata before embedding.
+        for chunk in chunks:
+            chunk.metadata["source"] = filename
+            chunk.metadata["file_path"] = str(saved_path.resolve())
+            chunk.metadata["version_id"] = version_id
+            chunk.metadata["version_number"] = version_number
 
         # Generate dense and sparse embeddings.
         embedding_service = request.app.state.embedding_service
@@ -565,43 +911,84 @@ def upload_document(
 
         embeddings = embedding_service.embed_documents(texts)
 
-        # Insert document chunks into Qdrant.
-        vector_store = request.app.state.vector_store
+        # Index the new version in Qdrant.
+        indexing_started = True
 
         vector_store.insert_documents(
             chunks=chunks,
             embeddings=embeddings,
         )
 
+        # Register the version in SQLite.
+        version = auth_service.register_document_version(
+            document_name=filename,
+            version_id=version_id,
+            file_path=str(saved_path.resolve()),
+            file_hash=file_hash,
+            file_size_bytes=total_size,
+            chunks_count=len(chunks),
+            uploaded_by=current_user["id"],
+        )
+
+        db_registered = True
+
+        if not version:
+            raise RuntimeError(
+                "Document version registration failed."
+            )
+
+        # Verify the database and filesystem version numbers match.
+        if version["version_number"] != version_number:
+            raise RuntimeError(
+                "Version number mismatch between database and file storage."
+            )
+
+        # Audit logging should not undo a successful upload.
+        try:
+            record_audit_event(
+                request=request,
+                current_user=current_user,
+                action="DOCUMENT_VERSION_UPLOADED",
+                resource_type="document",
+                resource_name=filename,
+                details={
+                    "version_number": version["version_number"],
+                    "version_id": version_id,
+                    "chunks_created": len(chunks),
+                    "file_size_bytes": total_size,
+                },
+            )
+        except Exception as audit_error:
+            print(
+                "Upload audit logging error:",
+                audit_error,
+            )
+
+        print(
+            f"Successfully uploaded {filename} "
+            f"as Version {version['version_number']}."
+        )
+
         return {
             "status": "success",
-            "message": "Document uploaded and indexed successfully.",
+            "message": "Document version uploaded and indexed successfully.",
             "document": filename,
+            "version_number": version["version_number"],
+            "version_id": version_id,
             "file_size_bytes": total_size,
             "chunks_created": len(chunks),
+            "file_hash": file_hash,
             "collection": vector_store.collection_name,
         }
 
     except HTTPException:
-        # Only delete files created by this request.
-        if (
-            file_created
-            and saved_path is not None
-            and saved_path.exists()
-        ):
-            saved_path.unlink()
-
+        rollback_upload()
         raise
 
     except Exception as error:
         print(f"Document upload error: {error}")
 
-        if (
-            file_created
-            and saved_path is not None
-            and saved_path.exists()
-        ):
-            saved_path.unlink()
+        rollback_upload()
 
         raise HTTPException(
             status_code=500,
@@ -612,9 +999,11 @@ def upload_document(
         file.file.close()
 
 
+
 # ==================================================
 # DOCUMENT LIBRARY
 # ==================================================
+
 
 @router.get("/documents")
 def list_documents(
@@ -624,38 +1013,37 @@ def list_documents(
     ),
 ):
     """
-    List indexed documents accessible to the current user.
+    List current document versions accessible to the current user.
     """
 
     try:
         vector_store = request.app.state.vector_store
         auth_service = request.app.state.auth_service
 
-        # Determine which documents the user can access.
         allowed_documents = auth_service.get_accessible_documents(
             current_user
         )
 
-        # An empty list means no document permissions.
         if allowed_documents == []:
             return {
                 "total_documents": 0,
                 "documents": [],
             }
 
-        allowed_set = (
-            set(allowed_documents)
-            if allowed_documents is not None
-            else None
+        # Get only current versions of accessible documents.
+        current_version_ids = auth_service.get_current_version_ids(
+            allowed_documents
         )
 
-        documents = defaultdict(
-            lambda: {
-                "filename": None,
-                "chunks": 0,
-                "pages": set(),
+        if not current_version_ids:
+            return {
+                "total_documents": 0,
+                "documents": [],
             }
-        )
+
+        current_version_set = set(current_version_ids)
+
+        documents = {}
 
         offset = None
 
@@ -670,21 +1058,25 @@ def list_documents(
 
             for point in points:
                 payload = point.payload or {}
+
+                # Exclude old versions and unregistered documents.
+                if payload.get("version_id") not in current_version_set:
+                    continue
+
                 source = payload.get("source")
 
                 if not source:
                     continue
 
-                # Exclude documents the user cannot access.
-                if (
-                    allowed_set is not None
-                    and source not in allowed_set
-                ):
-                    continue
+                if source not in documents:
+                    documents[source] = {
+                        "filename": source,
+                        "version": payload.get("version_number"),
+                        "chunks": 0,
+                        "pages": set(),
+                    }
 
                 document = documents[source]
-
-                document["filename"] = source
                 document["chunks"] += 1
 
                 page = payload.get("page_number")
@@ -702,6 +1094,7 @@ def list_documents(
         for document in documents.values():
             document_list.append({
                 "filename": document["filename"],
+                "version": document["version"],
                 "chunks": document["chunks"],
                 "pages": len(document["pages"]),
             })
@@ -722,3 +1115,120 @@ def list_documents(
             status_code=500,
             detail="Unable to retrieve documents.",
         )
+
+
+@router.get("/documents/{document_name}/versions")
+def get_document_versions(
+    document_name: str,
+    request: Request,
+    current_user: dict = Depends(require_roles("admin")),
+):
+    """Return the version history of a document. Admin only."""
+
+    auth_service = request.app.state.auth_service
+
+    versions = auth_service.list_document_versions(document_name)
+
+    if not versions:
+        raise HTTPException(
+            status_code=404,
+            detail="Document or version history not found.",
+        )
+
+    return {
+        "document": document_name,
+        "total_versions": len(versions),
+        "versions": versions,
+    }
+
+
+@router.post(
+    "/documents/{document_name}/versions/{version_id}/restore"
+)
+def restore_document_version(
+    document_name: str,
+    version_id: str,
+    request: Request,
+    current_user: dict = Depends(require_roles("admin")),
+):
+    """Restore a previous version as the current document version."""
+
+    auth_service = request.app.state.auth_service
+
+    versions = auth_service.list_document_versions(document_name)
+
+    target_version = next(
+        (
+            version
+            for version in versions
+            if version["version_id"] == version_id
+        ),
+        None,
+    )
+
+    if target_version is None:
+        raise HTTPException(
+            status_code=404,
+            detail="The requested document version was not found.",
+        )
+
+    auth_service.restore_document_version(
+        document_name=document_name,
+        version_id=version_id,
+    )
+
+    current_version = auth_service.get_current_document_version(
+        document_name
+    )
+
+    if (
+        not current_version
+        or current_version["version_id"] != version_id
+    ):
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to restore the requested document version.",
+        )
+
+    record_audit_event(
+        request=request,
+        current_user=current_user,
+        action="DOCUMENT_VERSION_RESTORED",
+        resource_type="document",
+        resource_name=document_name,
+        details={
+            "restored_version_number": current_version["version_number"],
+            "restored_version_id": version_id,
+        },
+    )
+
+    return {
+        "status": "success",
+        "message": "Document version restored successfully.",
+        "document": document_name,
+        "current_version_number": current_version["version_number"],
+        "current_version_id": current_version["version_id"],
+    }
+
+@router.get("/audit-logs")
+def get_audit_logs(
+    request: Request,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    current_user: dict = Depends(require_roles("admin")),
+):
+    """Retrieve audit history. Administrator access only."""
+
+    auth_service = request.app.state.auth_service
+
+    logs = auth_service.list_audit_logs(
+        limit=limit,
+        offset=offset,
+    )
+
+    return {
+        "total_returned": len(logs),
+        "limit": limit,
+        "offset": offset,
+        "logs": logs,
+    }

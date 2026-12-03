@@ -12,7 +12,16 @@ class RetrievalService:
         self.collection_name = vector_store.collection_name
 
     def _build_filter(self, metadata_filter=None):
-        """Build a Qdrant filter from metadata conditions."""
+        """Build a Qdrant filter from metadata conditions.
+
+        An empty list is rejected to prevent accidental unrestricted retrieval.
+        """
+
+        if metadata_filter is None:
+            return None
+
+        if not isinstance(metadata_filter, dict):
+            raise ValueError("metadata_filter must be a dictionary.")
 
         if not metadata_filter:
             return None
@@ -25,16 +34,19 @@ class RetrievalService:
                 values = list(value)
 
                 if not values:
-                    continue
+                    raise ValueError(
+                        f"Empty filter values are not allowed for '{key}'."
+                    )
 
-                match_condition = models.MatchAny(
-                    any=values
-                )
+                match_condition = models.MatchAny(any=values)
 
             else:
-                match_condition = models.MatchValue(
-                    value=value
-                )
+                if value is None:
+                    raise ValueError(
+                        f"Filter value cannot be None for '{key}'."
+                    )
+
+                match_condition = models.MatchValue(value=value)
 
             conditions.append(
                 models.FieldCondition(
@@ -44,11 +56,11 @@ class RetrievalService:
             )
 
         if not conditions:
-            return None
+            raise ValueError(
+                "A metadata filter must contain at least one valid condition."
+            )
 
-        return models.Filter(
-            must=conditions
-        )
+        return models.Filter(must=conditions)
 
     def _format_results(self, points):
         """Convert Qdrant results into readable dictionaries."""

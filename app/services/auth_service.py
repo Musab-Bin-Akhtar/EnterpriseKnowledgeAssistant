@@ -1,4 +1,4 @@
-
+import json
 import hashlib
 import hmac
 import os
@@ -72,6 +72,51 @@ class AuthService:
                     is_active INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL
                 )
+                """
+            )
+
+            # Audit logs
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS audit_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    actor_user_id INTEGER,
+                    actor_username TEXT,
+                    action TEXT NOT NULL,
+                    resource_type TEXT,
+                    resource_name TEXT,
+                    details_json TEXT NOT NULL DEFAULT '{}',
+                    ip_address TEXT,
+                    created_at TEXT NOT NULL,
+
+                    FOREIGN KEY(actor_user_id)
+                        REFERENCES users(id)
+                        ON DELETE SET NULL
+                )
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS
+                idx_audit_logs_created_at
+                ON audit_logs(created_at)
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS
+                idx_audit_logs_actor
+                ON audit_logs(actor_user_id)
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS
+                idx_audit_logs_action
+                ON audit_logs(action)
                 """
             )
 
@@ -290,6 +335,13 @@ class AuthService:
             ).fetchone()
 
         if row is None or not row["is_active"]:
+            self.log_audit_event(
+                action="LOGIN_FAILED",
+                actor_username=username,
+                resource_type="authentication",
+                resource_name=username,
+                details={"reason": "Invalid credentials or inactive account"},
+            )
             return None
 
         salt = bytes.fromhex(row["password_salt"])
@@ -298,9 +350,27 @@ class AuthService:
         actual_hash = self._hash_password(password, salt)
 
         if not hmac.compare_digest(actual_hash, expected_hash):
+            self.log_audit_event(
+                action="LOGIN_FAILED",
+                actor_user_id=row["id"],
+                actor_username=row["username"],
+                resource_type="authentication",
+                resource_name=username,
+                details={"reason": "Invalid credentials or inactive account"},
+            )
             return None
 
-        return self._public_user(row)
+        user = self._public_user(row)
+
+        self.log_audit_event(
+            action="LOGIN_SUCCESS",
+            actor_user_id=user["id"],
+            actor_username=user["username"],
+            resource_type="authentication",
+            resource_name=username,
+        )
+
+        return user
 
     # ==================================================
     # JWT TOKEN MANAGEMENT
@@ -587,6 +657,7 @@ class AuthService:
     # DOCUMENT VERSION MANAGEMENT
     # ==================================================
 
+
     def register_document_version(
         self,
         document_name,
@@ -600,16 +671,17 @@ class AuthService:
         """
         Register a new document version and make it current.
 
-        This method updates SQLite only.
+        SQLite determines the version number inside a transaction.
         Qdrant indexing must succeed before calling this method.
         """
 
-        document_name = document_name.strip()
+        document_name = str(document_name).strip()
+        version_id = str(version_id).strip()
 
         if not document_name:
             raise ValueError("Document name cannot be empty.")
 
-        if not version_id or not str(version_id).strip():
+        if not version_id:
             raise ValueError("Version ID cannot be empty.")
 
         if not file_path:
@@ -618,15 +690,14 @@ class AuthService:
         if not file_hash:
             raise ValueError("File hash cannot be empty.")
 
-        if file_size_bytes < 0 or chunks_count < 0:
+        if file_size_bytes <= 0 or chunks_count <= 0:
             raise ValueError(
-                "File size and chunk count cannot be negative."
+                "File size and chunk count must be positive."
             )
 
         now = datetime.now(timezone.utc).isoformat()
 
         with self._connect() as connection:
-            # Serialize concurrent version registrations.
             connection.execute("BEGIN IMMEDIATE")
 
             connection.execute(
@@ -669,7 +740,7 @@ class AuthService:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    str(version_id),
+                    version_id,
                     document_name,
                     version_number,
                     str(file_path),
@@ -688,10 +759,123 @@ class AuthService:
                     updated_at = ?
                 WHERE document_name = ?
                 """,
-                (str(version_id), now, document_name),
+                (version_id, now, document_name),
             )
 
         return self.get_document_version(version_id)
+
+
+    def delete_document_version(self, version_id, previous_version_id=None):
+        """Delete a document version and safely update the current version."""
+
+        if not version_id:
+            raise ValueError("version_id is required")
+
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+
+            version = conn.execute(
+                """
+                SELECT document_name
+                FROM document_versions
+                WHERE version_id = ?
+                """,
+                (version_id,),
+            ).fetchone()
+
+            if version is None:
+                return False
+
+            document_name = version["document_name"]
+
+            document = conn.execute(
+                """
+                SELECT current_version_id
+                FROM documents
+                WHERE document_name = ?
+                """,
+                (document_name,),
+            ).fetchone()
+
+            if document is None:
+                return False
+
+            current_version_id = document["current_version_id"]
+
+            if current_version_id == version_id:
+                replacement_id = None
+
+                # Prefer restoring the version that was current before this upload.
+                if previous_version_id:
+                    previous = conn.execute(
+                        """
+                        SELECT version_id
+                        FROM document_versions
+                        WHERE version_id = ? AND document_name = ?
+                        """,
+                        (previous_version_id, document_name),
+                    ).fetchone()
+
+                    if previous:
+                        replacement_id = previous["version_id"]
+
+                # Otherwise, use the latest remaining version.
+                if replacement_id is None:
+                    latest = conn.execute(
+                        """
+                        SELECT version_id
+                        FROM document_versions
+                        WHERE document_name = ? AND version_id != ?
+                        ORDER BY version_number DESC
+                        LIMIT 1
+                        """,
+                        (document_name, version_id),
+                    ).fetchone()
+
+                    if latest:
+                        replacement_id = latest["version_id"]
+
+            else:
+                replacement_id = current_version_id
+
+            conn.execute(
+                """
+                DELETE FROM document_versions
+                WHERE version_id = ?
+                """,
+                (version_id,),
+            )
+
+            remaining = conn.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM document_versions
+                WHERE document_name = ?
+                """,
+                (document_name,),
+            ).fetchone()["total"]
+
+            if remaining == 0:
+                conn.execute(
+                    "DELETE FROM documents WHERE document_name = ?",
+                    (document_name,),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE documents
+                    SET current_version_id = ?, updated_at = ?
+                    WHERE document_name = ?
+                    """,
+                    (
+                        replacement_id,
+                        datetime.now(timezone.utc).isoformat(),
+                        document_name,
+                    ),
+                )
+
+            return True
+
 
     def get_document_version(self, version_id):
         """Retrieve a specific version."""
@@ -816,7 +1000,7 @@ class AuthService:
                     SELECT current_version_id
                     FROM documents
                     WHERE document_name IN ({placeholders})
-                      AND current_version_id IS NOT NULL
+                    AND current_version_id IS NOT NULL
                     """,
                     names,
                 ).fetchall()
@@ -839,7 +1023,7 @@ class AuthService:
                 SELECT version_id
                 FROM document_versions
                 WHERE document_name = ?
-                  AND version_id = ?
+                AND version_id = ?
                 """,
                 (document_name, str(version_id)),
             ).fetchone()
@@ -869,6 +1053,7 @@ class AuthService:
 
         return self.get_current_document_version(document_name)
 
+
     def document_has_versions(self, document_name):
         """Check whether a document has registered versions."""
 
@@ -884,3 +1069,91 @@ class AuthService:
             ).fetchone()
 
         return row is not None
+
+    # ==================================================
+    # AUDIT LOGGING
+    # ==================================================
+
+    def log_audit_event(
+        self,
+        action,
+        actor_user_id=None,
+        actor_username=None,
+        resource_type=None,
+        resource_name=None,
+        details=None,
+        ip_address=None,
+    ):
+        """Record an application event without storing secrets."""
+
+        if not action or not isinstance(action, str):
+            raise ValueError("Audit action is required.")
+
+        details_json = json.dumps(
+            details or {},
+            ensure_ascii=False,
+            default=str,
+        )
+
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO audit_logs (
+                    actor_user_id,
+                    actor_username,
+                    action,
+                    resource_type,
+                    resource_name,
+                    details_json,
+                    ip_address,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    actor_user_id,
+                    actor_username,
+                    action,
+                    resource_type,
+                    resource_name,
+                    details_json,
+                    ip_address,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+    def list_audit_logs(self, limit=100, offset=0):
+        """Return recent audit events, newest first."""
+
+        if not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValueError("Limit must be between 1 and 500.")
+
+        if not isinstance(offset, int) or offset < 0:
+            raise ValueError("Offset cannot be negative.")
+
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM audit_logs
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            ).fetchall()
+
+        results = []
+
+        for row in rows:
+            item = dict(row)
+
+            try:
+                item["details"] = json.loads(
+                    item.pop("details_json")
+                )
+            except (TypeError, json.JSONDecodeError):
+                item["details"] = {}
+
+            results.append(item)
+
+        return results

@@ -1,38 +1,30 @@
-# Environment variables and secrets
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets
 .env
 .env.*
 !.env.example
 
-# Python virtual environments
-.venv/
-venv/
-env/
+# Local databases and vector storage
+qdrant_data/
+*.db
+*.sqlite
+*.sqlite3
 
-# Python cache
-__pycache__/
-*.py[cod]
-*.pyd
+# Uploaded documents and generated data
+data/documents/
+data/document_versions/
 
-# IDE and editor
+# Logs and editor files
+*.log
 .vscode/
 .idea/
 
-# Qdrant local database
-qdrant_data/
-
-# Uploaded documents and SQLite databases
-data/documents/
-data/*.db
-data/*.db-*
-
-# Generated evaluation results
+# Local evaluation outputs
 data/*_results.json
-data/citation_grounding_results.json
-data/answer_factuality_results.json
-
-# Logs
-*.log
-
-# Operating system
-.DS_Store
-Thumbs.db
