@@ -28,3 +28,8 @@ data/document_versions/
 
 # Local evaluation outputs
 data/*_results.json
+
+# R session history
+.Rhistory
+.RData
+.Ruserdata
